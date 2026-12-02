@@ -29,7 +29,7 @@ type Props = {
   socios: Socio[];
   uid: string;
   modo?: Modo;
-  inicial?: { categoria?: string; machineId?: string; monto?: string; descripcion?: string }; // para abrirlo ya lleno
+  inicial?: { tipo?: TipoMov; categoria?: string; machineId?: string; monto?: string; descripcion?: string }; // para abrirlo ya lleno
   onClose: () => void;
   onSaved: () => void;
 };
@@ -40,7 +40,7 @@ export default function FondoEditor({ mov, maquinas, socios, uid, modo, inicial,
   const urlComp = useFotoUrl(mov?.comprobante_path);
 
   const atajo = mov === null ? modo : undefined;
-  const [tipo, setTipo] = useState<TipoMov>(mov?.tipo ?? (atajo === "aporte" ? "Entrada" : "Salida"));
+  const [tipo, setTipo] = useState<TipoMov>(mov?.tipo ?? inicial?.tipo ?? (atajo === "aporte" ? "Entrada" : "Salida"));
   const [fecha, setFecha] = useState(mov?.fecha ?? hoyRD());
   const [monto, setMonto] = useState(mov ? String(mov.monto) : inicial?.monto ?? "");
   const [categoria, setCategoria] = useState(mov?.categoria ?? inicial?.categoria ?? (atajo === "aporte" ? CAT_APORTE : atajo === "reparto" ? CAT_REPARTO : ""));
