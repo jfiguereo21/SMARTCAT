@@ -10,12 +10,14 @@ import { armarCorte, type CargaCorte, type ConduceCorte } from "@/lib/corte";
 import type { Parte, Trabajo } from "@/lib/trabajos";
 import {
   claveTercero,
+  desglose,
   fechaMaxima,
   fechaMinima,
   lineasDesdeGrupo,
   numeroFactura,
   type Factura,
   type LineaFactura,
+  type ModoCombustible,
 } from "@/lib/facturas";
 
 export type DatosCorte = {
@@ -38,6 +40,8 @@ type Fila = {
   monto: string; // para descuento y otros; el descuento se escribe en positivo
   paso: boolean; // dinero de paso: se le entrega completo a otra persona
   beneficiario: string;
+  grupo: string; // proyecto o fase bajo la que se agrupa en el PDF
+  combustibleHora: number | null; // combustible por hora ya restado del precio
 };
 
 const aFila = (l: LineaFactura): Fila => ({
@@ -50,6 +54,8 @@ const aFila = (l: LineaFactura): Fila => ({
   monto: l.tipo === "descuento" ? String(Math.abs(l.monto)) : String(l.monto),
   paso: Boolean(l.paso),
   beneficiario: l.beneficiario ?? "",
+  grupo: l.grupo ?? "",
+  combustibleHora: l.combustible_hora ?? null,
 });
 
 function montoFila(f: Fila): number {
@@ -79,6 +85,14 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
   const [moneda, setMoneda] = useState<Moneda>(factura?.moneda ?? "USD");
   const [fecha, setFecha] = useState(factura?.fecha_emision ?? hoy);
   const [nota, setNota] = useState(factura?.nota ?? "");
+  const [conItbis, setConItbis] = useState(factura ? factura.itbis_pct != null : false);
+  const [itbisPct, setItbisPct] = useState(String(factura?.itbis_pct ?? 18));
+  const [conRet, setConRet] = useState(factura ? factura.retencion_pct != null : false);
+  const [retPct, setRetPct] = useState(String(factura?.retencion_pct ?? 30));
+  const [proyecto, setProyecto] = useState(factura?.proyecto ?? "");
+  const [ubicacion, setUbicacion] = useState(factura?.ubicacion ?? "");
+  const [tasaRef, setTasaRef] = useState(factura?.tasa_ref != null ? String(factura.tasa_ref) : "");
+  const [modoComb, setModoComb] = useState<ModoCombustible>("aparte");
   const [filas, setFilas] = useState<Fila[]>(factura ? factura.lineas.map(aFila) : []);
   const [error, setError] = useState("");
   const [guardando, setGuardando] = useState(false);
@@ -120,7 +134,7 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
   );
 
   function traerDelPrograma(mon: Moneda) {
-    const ls = (grupo ? lineasDesdeGrupo(grupo, mon) : []).map((l): LineaFactura => {
+    const ls = (grupo ? lineasDesdeGrupo(grupo, mon, modoComb) : []).map((l): LineaFactura => {
       // Máquina subcontratada que se cobra al mismo precio que se le paga al dueño: es dinero de paso.
       const m = l.tipo === "maquina" ? datos.maquinas.find((x) => x.id === l.machine_id) : undefined;
       if (m && m.propiedad === "Subcontratada" && m.pago_dueno != null && mon === "DOP" && Number(m.pago_dueno) === Number(l.tarifa))
@@ -152,9 +166,24 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
     }
     traerDelPrograma(mon);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nueva, clientId, clave, moneda, grupo, piscinas.length]);
+  }, [nueva, clientId, clave, moneda, grupo, piscinas.length, modoComb]);
 
-  const total = redondear2(filas.reduce((t, f) => t + montoFila(f), 0));
+  // En una proforma nueva, el proyecto y la tasa se sugieren desde el acuerdo y el corte (se pueden cambiar).
+  useEffect(() => {
+    if (!nueva) return;
+    const obra = grupo?.lineas.find((l) => l.obra)?.obra ?? "";
+    setProyecto((p) => (p.trim() === "" ? obra : p));
+  }, [nueva, grupo]);
+  useEffect(() => {
+    if (!nueva || moneda !== "USD") return;
+    setTasaRef((t) => (t.trim() === "" && precio ? String(precio.tasa_dolar) : t));
+  }, [nueva, moneda, precio]);
+
+  const subtotal = redondear2(filas.reduce((t, f) => t + montoFila(f), 0));
+  const itbisNum = conItbis ? aNumero(itbisPct) : null;
+  const retNum = conItbis && conRet ? aNumero(retPct) : null;
+  const dg = desglose([{ monto: subtotal }], itbisNum, retNum);
+  const total = dg.total;
   const totalPaso = redondear2(filas.filter((f) => f.paso).reduce((t, f) => t + montoFila(f), 0));
   const nombresTerceros = useMemo(() => {
     const mapa = new Map<string, string>();
@@ -181,6 +210,10 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
     if (!fecha) return setError("Falta la fecha.");
     if (fecha < fechaMinima(hoy) || fecha > fechaMaxima(hoy))
       return setError("La fecha solo puede estar a 5 días de hoy (hacia atrás o hacia adelante).");
+    if (conItbis && (itbisNum == null || itbisNum <= 0 || itbisNum > 100)) return setError("Escribe el porcentaje de ITBIS, por ejemplo 18.");
+    if (conItbis && conRet && (retNum == null || retNum <= 0 || retNum > 100))
+      return setError("Escribe el porcentaje de retención, por ejemplo 30.");
+    if (moneda === "USD" && tasaRef.trim() !== "" && (aNumero(tasaRef) ?? 0) <= 0) return setError("La tasa del dólar no está bien escrita.");
     for (const f of filas) {
       if (f.descripcion.trim() === "") return setError("Una línea no tiene descripción.");
       if (f.tipo === "maquina" && (aNumero(f.horas) == null || aNumero(f.tarifa) == null))
@@ -197,6 +230,8 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
         descripcion: f.descripcion.trim(),
         monto: montoFila(f),
         ...(f.paso ? { paso: true, beneficiario: f.beneficiario.trim() } : {}),
+        ...(f.grupo.trim() !== "" ? { grupo: f.grupo.trim() } : {}),
+        ...(f.combustibleHora != null ? { combustible_hora: f.combustibleHora } : {}),
       };
       return f.tipo === "maquina"
         ? { ...base, horas_programa: f.horasProg, horas: aNumero(f.horas), tarifa: aNumero(f.tarifa) }
@@ -213,6 +248,11 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
       lineas,
       total,
       nota: nota.trim() || null,
+      itbis_pct: conItbis ? itbisNum : null,
+      retencion_pct: conItbis && conRet ? retNum : null,
+      proyecto: proyecto.trim() || null,
+      ubicacion: ubicacion.trim() || null,
+      tasa_ref: moneda === "USD" ? aNumero(tasaRef) : null,
     };
     const { error: err } = nueva
       ? await supabase.from("facturas").insert(datosFactura)
@@ -227,6 +267,16 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
   const bloquePaso = (f: Fila, i: number) =>
     f.tipo === "descuento" ? null : (
       <div style={{ marginTop: 8 }}>
+        <div className="field">
+          <label htmlFor={`f-g-${i}`}>Proyecto o fase (para agrupar en el PDF, opcional)</label>
+          <input
+            id={`f-g-${i}`}
+            list="lista-grupos"
+            value={f.grupo}
+            onChange={(e) => cambiar(i, { grupo: e.target.value })}
+            placeholder="Por ejemplo: Fase 1 urbanismo redes exteriores"
+          />
+        </div>
         <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <input
             type="checkbox"
@@ -332,11 +382,23 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
             {f.tipo === "maquina" ? (
               <>
                 <div className="row">
-                  <b>{f.descripcion}</b>
+                  {f.machine_id ? (
+                    <b>{f.descripcion}</b>
+                  ) : (
+                    <input
+                      aria-label="Máquina o concepto"
+                      value={f.descripcion}
+                      onChange={(e) => cambiar(i, { descripcion: e.target.value })}
+                      placeholder="Máquina (por ejemplo: Caterpillar 306E2)"
+                    />
+                  )}
                   <button type="button" className="btn small" onClick={() => setFilas((fs) => fs.filter((_, j) => j !== i))}>
                     Quitar
                   </button>
                 </div>
+                {f.combustibleHora != null && (
+                  <div className="line">Precio por hora ya sin el combustible del cliente ({fmtMonto(f.combustibleHora, moneda)} por hora).</div>
+                )}
                 {f.horasProg != null && (
                   <div className="line">
                     Horas en el programa: {fmtNum(f.horasProg, 2)}
@@ -394,11 +456,23 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
             onClick={() =>
               setFilas((fs) => [
                 ...fs,
-                { tipo: "otro", machine_id: null, descripcion: "", horasProg: null, horas: "", tarifa: "", monto: "", paso: false, beneficiario: "" },
+                { tipo: "otro", machine_id: null, descripcion: "", horasProg: null, horas: "", tarifa: "", monto: "", paso: false, beneficiario: "", grupo: "", combustibleHora: null },
               ])
             }
           >
             Agregar una línea (transporte, otro cargo)
+          </button>
+          <button
+            type="button"
+            className="btn grow"
+            onClick={() =>
+              setFilas((fs) => [
+                ...fs,
+                { tipo: "maquina", machine_id: null, descripcion: "", horasProg: null, horas: "", tarifa: "", monto: "", paso: false, beneficiario: "", grupo: fs[fs.length - 1]?.grupo ?? "", combustibleHora: null },
+              ])
+            }
+          >
+            Agregar una máquina (horas × precio)
           </button>
           {nueva && clientId && (
             <button type="button" className="btn" onClick={() => traerDelPrograma(moneda)}>
@@ -407,12 +481,83 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
           )}
         </div>
 
+        <datalist id="lista-grupos">
+          {[...new Set(filas.map((f) => f.grupo.trim()).filter(Boolean))].map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
         <datalist id="lista-terceros">
           {nombresTerceros.map((n) => (
             <option key={n} value={n} />
           ))}
         </datalist>
 
+        <div className="resumen">
+          <b>Impuestos</b>
+          <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 6 }}>
+            <input
+              type="checkbox"
+              checked={conItbis}
+              onChange={(e) => {
+                setConItbis(e.target.checked);
+                if (!e.target.checked) setConRet(false);
+              }}
+              style={{ width: "auto" }}
+            />
+            Cobrar ITBIS
+          </label>
+          {conItbis && (
+            <>
+              <div className="field" style={{ marginTop: 6 }}>
+                <label htmlFor="f-itbis">ITBIS (%)</label>
+                <input id="f-itbis" inputMode="decimal" value={itbisPct} onChange={(e) => setItbisPct(e.target.value)} />
+              </div>
+              <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input type="checkbox" checked={conRet} onChange={(e) => setConRet(e.target.checked)} style={{ width: "auto" }} />
+                El cliente retiene parte del ITBIS
+              </label>
+              {conRet && (
+                <div className="field" style={{ marginTop: 6 }}>
+                  <label htmlFor="f-ret">Retención (% del ITBIS)</label>
+                  <input id="f-ret" inputMode="decimal" value={retPct} onChange={(e) => setRetPct(e.target.value)} />
+                </div>
+              )}
+            </>
+          )}
+          {nueva && (
+            <div className="field" style={{ marginTop: 8 }}>
+              <label htmlFor="f-comb">Combustible que echó el cliente</label>
+              <select id="f-comb" value={modoComb} onChange={(e) => setModoComb(e.target.value as ModoCombustible)}>
+                <option value="aparte">Descuento en una línea aparte</option>
+                <option value="precio">Restado del precio por hora (como Inecar)</option>
+              </select>
+            </div>
+          )}
+        </div>
+
+        <div className="grid2">
+          <div className="field">
+            <label htmlFor="f-proy">Proyecto (para el PDF)</label>
+            <input id="f-proy" value={proyecto} onChange={(e) => setProyecto(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="f-ubi">Ubicación (opcional)</label>
+            <input id="f-ubi" value={ubicacion} onChange={(e) => setUbicacion(e.target.value)} />
+          </div>
+        </div>
+        {moneda === "USD" && (
+          <div className="field">
+            <label htmlFor="f-tasa">Tasa del dólar de referencia (sale en el PDF)</label>
+            <input id="f-tasa" inputMode="decimal" value={tasaRef} onChange={(e) => setTasaRef(e.target.value)} />
+          </div>
+        )}
+
+        {(dg.itbis > 0 || dg.retencion > 0) && (
+          <div className="line">
+            Subtotal {fmtMonto(dg.subtotal, moneda)} · ITBIS {fmtMonto(dg.itbis, moneda)}
+            {dg.retencion > 0 ? ` · retención −${fmtMonto(dg.retencion, moneda)}` : ""}
+          </div>
+        )}
         <div className="total-h" style={{ marginBottom: 10 }}>
           Total a pagar: {fmtMonto(total, moneda)}
         </div>

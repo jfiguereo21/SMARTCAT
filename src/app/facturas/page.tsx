@@ -14,7 +14,7 @@ import type { CargaCorte, ConduceCorte } from "@/lib/corte";
 import { redondear2, type PreciosCorte } from "@/lib/combustible";
 import { aParte, aTrabajo } from "@/lib/trabajos";
 import { construirPdfFactura } from "@/lib/facturaPdf";
-import { aFactura, aPago, estadoCobro, numeroFactura, partesFactura, type EstadoCobro, type Factura, type PagoFactura } from "@/lib/facturas";
+import { aFactura, aPago, desglose, estadoCobro, numeroFactura, partesFactura, type EstadoCobro, type Factura, type PagoFactura } from "@/lib/facturas";
 
 const COLOR: Record<EstadoCobro, { bg: string; fg: string }> = {
   "Sin pagos": { bg: "#fee2e2", fg: "#b91c1c" },
@@ -249,7 +249,11 @@ export default function FacturasPage() {
             <div className="resumen" style={{ marginTop: 12 }}>
               {sel.f.lineas.map((l, i) => (
                 <div key={i} style={{ marginBottom: 8 }}>
+                  {l.grupo && <div className="line">{l.grupo}</div>}
                   <b>{l.descripcion}</b>
+                  {l.combustible_hora != null && (
+                    <div className="line">Combustible del cliente ya restado: {fmtMonto(l.combustible_hora, sel.f.moneda)} por hora</div>
+                  )}
                   {l.paso && <div className="line" style={{ color: "#b45309" }}>De paso: se le entrega a {l.beneficiario}</div>}
                   <div className="line">
                     {l.tipo === "maquina" ? (
@@ -265,6 +269,16 @@ export default function FacturasPage() {
                   </div>
                 </div>
               ))}
+              {(sel.f.itbis_pct != null || sel.f.retencion_pct != null) &&
+                (() => {
+                  const d = desglose(sel.f.lineas, sel.f.itbis_pct, sel.f.retencion_pct);
+                  return (
+                    <div className="line">
+                      Subtotal {fmtMonto(d.subtotal, sel.f.moneda)} · ITBIS {sel.f.itbis_pct}% {fmtMonto(d.itbis, sel.f.moneda)}
+                      {d.retencion > 0 ? ` · retención ${sel.f.retencion_pct}% del ITBIS −${fmtMonto(d.retencion, sel.f.moneda)}` : ""}
+                    </div>
+                  );
+                })()}
               <div className="total-h">Total: {fmtMonto(sel.f.total, sel.f.moneda)}</div>
               {partesFactura(sel.f).paso > 0 && (
                 <div className="line">

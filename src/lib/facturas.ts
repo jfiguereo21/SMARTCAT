@@ -14,6 +14,8 @@ export type LineaFactura = {
   horas?: number | null; // horas conciliadas, las que se cobran
   tarifa?: number | null;
   monto: number; // el descuento va en negativo
+  grupo?: string | null; // proyecto o fase bajo la que se agrupa en el PDF (por ejemplo "Fase 1 urbanismo")
+  combustible_hora?: number | null; // combustible por hora ya restado del precio (cuando se factura "como Inecar")
   paso?: boolean; // dinero de paso: se cobra al cliente y se entrega completo a otra persona, no es ganancia
   beneficiario?: string | null; // a quién se le entrega (dueño de la máquina, camión...)
 };
@@ -30,6 +32,11 @@ export type Factura = {
   nota: string | null;
   ncf: string | null;
   ncf_fecha: string | null;
+  itbis_pct: number | null; // null = no se cobra ITBIS
+  retencion_pct: number | null; // % del ITBIS que retiene el cliente; null = sin retención
+  proyecto: string | null;
+  ubicacion: string | null;
+  tasa_ref: number | null; // tasa del dólar de referencia que se escribe en el PDF
   anulada: boolean;
   created_at: string;
   clients?: { nombre: string; rnc: string | null } | null;
@@ -68,11 +75,17 @@ export const aFactura = (x: Record<string, unknown>): Factura => ({
     horas: l.horas == null ? null : Number(l.horas),
     horas_programa: l.horas_programa == null ? null : Number(l.horas_programa),
     tarifa: l.tarifa == null ? null : Number(l.tarifa),
+    combustible_hora: l.combustible_hora == null ? null : Number(l.combustible_hora),
   })),
   total: Number(x.total),
   nota: (x.nota as string | null) ?? null,
   ncf: (x.ncf as string | null) ?? null,
   ncf_fecha: (x.ncf_fecha as string | null) ?? null,
+  itbis_pct: x.itbis_pct == null ? null : Number(x.itbis_pct),
+  retencion_pct: x.retencion_pct == null ? null : Number(x.retencion_pct),
+  proyecto: (x.proyecto as string | null) ?? null,
+  ubicacion: (x.ubicacion as string | null) ?? null,
+  tasa_ref: x.tasa_ref == null ? null : Number(x.tasa_ref),
   anulada: Boolean(x.anulada),
   created_at: String(x.created_at),
   clients: (x.clients as { nombre: string; rnc: string | null } | null) ?? null,
@@ -93,11 +106,44 @@ export const aPago = (x: Record<string, unknown>): PagoFactura => ({
 
 export const totalLineas = (lineas: LineaFactura[]) => redondear2(lineas.reduce((t, l) => t + l.monto, 0));
 
+// Subtotal, ITBIS (sobre el subtotal), retención (un % del ITBIS) y lo que finalmente se cobra.
+export function desglose(
+  lineas: Pick<LineaFactura, "monto">[],
+  itbisPct: number | null,
+  retencionPct: number | null
+): { subtotal: number; itbis: number; retencion: number; total: number } {
+  const subtotal = totalLineas(lineas as LineaFactura[]);
+  const itbis = itbisPct != null && itbisPct > 0 ? redondear2((subtotal * itbisPct) / 100) : 0;
+  const retencion = itbis > 0 && retencionPct != null && retencionPct > 0 ? redondear2((itbis * retencionPct) / 100) : 0;
+  return { subtotal, itbis, retencion, total: redondear2(subtotal + itbis - retencion) };
+}
+
+// Cómo se muestra el combustible que dio el cliente:
+//  - "aparte": una línea de descuento después de cada máquina;
+//  - "precio": se resta del precio por hora, máquina por máquina (así lo factura Inecar):
+//    precio = tarifa - combustible ÷ horas, redondeado a 2 decimales, y monto = horas × precio.
+export type ModoCombustible = "aparte" | "precio";
+
 // Las líneas de una factura nueva, tal como salen del corte: una por máquina (horas × tarifa)
-// y, si el cliente dio combustible, su descuento en otra línea.
-export function lineasDesdeGrupo(g: GrupoCliente, moneda: Moneda): LineaFactura[] {
+// y, si el cliente dio combustible, su descuento en otra línea (o dentro del precio por hora).
+export function lineasDesdeGrupo(g: GrupoCliente, moneda: Moneda, modo: ModoCombustible = "aparte"): LineaFactura[] {
   const out: LineaFactura[] = [];
   for (const l of g.lineas.filter((x) => x.moneda === moneda)) {
+    if (modo === "precio" && l.descuento != null && l.descuento > 0 && l.horas > 0) {
+      const porHora = redondear2(l.descuento / l.horas);
+      const precio = redondear2(l.tarifa - l.descuento / l.horas);
+      out.push({
+        tipo: "maquina",
+        machine_id: l.machineId,
+        descripcion: `${l.maquina}${l.obra ? ` · ${l.obra}` : ""}`,
+        horas_programa: l.horas,
+        horas: l.horas,
+        tarifa: precio,
+        combustible_hora: porHora,
+        monto: redondear2(l.horas * precio),
+      });
+      continue;
+    }
     out.push({
       tipo: "maquina",
       machine_id: l.machineId,
