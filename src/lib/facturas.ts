@@ -14,6 +14,8 @@ export type LineaFactura = {
   horas?: number | null; // horas conciliadas, las que se cobran
   tarifa?: number | null;
   monto: number; // el descuento va en negativo
+  paso?: boolean; // dinero de paso: se cobra al cliente y se entrega completo a otra persona, no es ganancia
+  beneficiario?: string | null; // a quién se le entrega (dueño de la máquina, camión...)
 };
 
 export type Factura = {
@@ -115,6 +117,86 @@ export function lineasDesdeGrupo(g: GrupoCliente, moneda: Moneda): LineaFactura[
     }
   }
   return out;
+}
+
+// --- Dinero de paso: lo que se le cobra al cliente para entregárselo a otra persona ---
+
+export type PagoTercero = {
+  id: string;
+  beneficiario: string;
+  fecha: string;
+  monto: number; // pesos
+  nota: string | null;
+  comprobante_path: string | null;
+  pagado_por: string | null;
+  created_at: string;
+};
+
+export const aPagoTercero = (x: Record<string, unknown>): PagoTercero => ({
+  id: String(x.id),
+  beneficiario: String(x.beneficiario),
+  fecha: String(x.fecha),
+  monto: Number(x.monto),
+  nota: (x.nota as string | null) ?? null,
+  comprobante_path: (x.comprobante_path as string | null) ?? null,
+  pagado_por: (x.pagado_por as string | null) ?? null,
+  created_at: String(x.created_at),
+});
+
+export const claveTercero = (nombre: string) => nombre.trim().toLowerCase().replace(/\s+/g, " ");
+
+// Lo que de una factura es de paso y lo que es tuyo (el descuento de combustible es tuyo).
+export function partesFactura(f: Pick<Factura, "lineas" | "total">): { paso: number; tuyo: number } {
+  const paso = redondear2(f.lineas.filter((l) => l.paso).reduce((t, l) => t + l.monto, 0));
+  return { paso, tuyo: redondear2(f.total - paso) };
+}
+
+export type CuentaTercero = {
+  nombre: string;
+  debes: number; // lo facturado como de paso para esta persona (en pesos)
+  pagado: number;
+  falta: number;
+  lineas: { factura: Factura; descripcion: string; monto: number }[];
+  pagos: PagoTercero[];
+  otraMoneda: boolean; // hay líneas de paso en dólares: no se suman aquí
+};
+
+// Una cuenta por persona: lo que se le debe por las facturas (no anuladas) menos lo que ya se le pagó.
+export function cuentasTerceros(facturas: Factura[], pagos: PagoTercero[]): CuentaTercero[] {
+  const mapa = new Map<string, CuentaTercero>();
+  const cuenta = (nombre: string) => {
+    const k = claveTercero(nombre);
+    let c = mapa.get(k);
+    if (!c) {
+      c = { nombre: nombre.trim(), debes: 0, pagado: 0, falta: 0, lineas: [], pagos: [], otraMoneda: false };
+      mapa.set(k, c);
+    }
+    return c;
+  };
+  for (const f of facturas) {
+    if (f.anulada) continue;
+    for (const l of f.lineas) {
+      if (!l.paso || !l.beneficiario?.trim()) continue;
+      const c = cuenta(l.beneficiario);
+      if (f.moneda !== "DOP") {
+        c.otraMoneda = true;
+        continue;
+      }
+      c.debes += l.monto;
+      c.lineas.push({ factura: f, descripcion: l.descripcion, monto: l.monto });
+    }
+  }
+  for (const p of pagos) {
+    const c = cuenta(p.beneficiario);
+    c.pagado += p.monto;
+    c.pagos.push(p);
+  }
+  for (const c of mapa.values()) {
+    c.debes = redondear2(c.debes);
+    c.pagado = redondear2(c.pagado);
+    c.falta = redondear2(c.debes - c.pagado);
+  }
+  return [...mapa.values()].sort((a, b) => b.falta - a.falta || a.nombre.localeCompare(b.nombre));
 }
 
 export type EstadoCobro = "Sin pagos" | "Pago parcial" | "Pagada" | "Anulada";

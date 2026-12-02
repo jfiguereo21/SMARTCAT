@@ -9,6 +9,7 @@ import { redondear2 } from "@/lib/combustible";
 import { armarCorte, type CargaCorte, type ConduceCorte } from "@/lib/corte";
 import type { Parte, Trabajo } from "@/lib/trabajos";
 import {
+  claveTercero,
   fechaMaxima,
   fechaMinima,
   lineasDesdeGrupo,
@@ -35,6 +36,8 @@ type Fila = {
   horas: string;
   tarifa: string;
   monto: string; // para descuento y otros; el descuento se escribe en positivo
+  paso: boolean; // dinero de paso: se le entrega completo a otra persona
+  beneficiario: string;
 };
 
 const aFila = (l: LineaFactura): Fila => ({
@@ -45,6 +48,8 @@ const aFila = (l: LineaFactura): Fila => ({
   horas: l.horas == null ? "" : String(l.horas),
   tarifa: l.tarifa == null ? "" : String(l.tarifa),
   monto: l.tipo === "descuento" ? String(Math.abs(l.monto)) : String(l.monto),
+  paso: Boolean(l.paso),
+  beneficiario: l.beneficiario ?? "",
 });
 
 function montoFila(f: Fila): number {
@@ -115,7 +120,13 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
   );
 
   function traerDelPrograma(mon: Moneda) {
-    const ls = grupo ? lineasDesdeGrupo(grupo, mon) : [];
+    const ls = (grupo ? lineasDesdeGrupo(grupo, mon) : []).map((l): LineaFactura => {
+      // Máquina subcontratada que se cobra al mismo precio que se le paga al dueño: es dinero de paso.
+      const m = l.tipo === "maquina" ? datos.maquinas.find((x) => x.id === l.machine_id) : undefined;
+      if (m && m.propiedad === "Subcontratada" && m.pago_dueno != null && mon === "DOP" && Number(m.pago_dueno) === Number(l.tarifa))
+        return { ...l, paso: true, beneficiario: m.dueno ?? "" };
+      return l;
+    });
     const extra: LineaFactura[] =
       mon === "DOP"
         ? piscinas.map((x) => ({
@@ -144,6 +155,16 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
   }, [nueva, clientId, clave, moneda, grupo, piscinas.length]);
 
   const total = redondear2(filas.reduce((t, f) => t + montoFila(f), 0));
+  const totalPaso = redondear2(filas.filter((f) => f.paso).reduce((t, f) => t + montoFila(f), 0));
+  const nombresTerceros = useMemo(() => {
+    const mapa = new Map<string, string>();
+    const sumar = (n: string | null | undefined) => {
+      if (n && n.trim()) mapa.set(claveTercero(n), n.trim());
+    };
+    facturas.forEach((fa) => fa.lineas.forEach((l) => l.paso && sumar(l.beneficiario)));
+    datos.maquinas.forEach((m) => m.propiedad === "Subcontratada" && sumar(m.dueno));
+    return [...mapa.values()].sort();
+  }, [facturas, datos.maquinas]);
   const yaHay = nueva
     ? facturas.filter((f) => !f.anulada && f.client_id === clientId && f.corte === clave && f.moneda === moneda)
     : [];
@@ -165,11 +186,18 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
       if (f.tipo === "maquina" && (aNumero(f.horas) == null || aNumero(f.tarifa) == null))
         return setError(`Escribe las horas y la tarifa de ${f.descripcion}.`);
       if (f.tipo !== "maquina" && aNumero(f.monto) == null) return setError(`Escribe el monto de "${f.descripcion}".`);
+      if (f.paso && f.beneficiario.trim() === "") return setError(`Di a quién se le entrega el dinero de paso de "${f.descripcion}".`);
     }
     if (total < 0) return setError("El total no puede ser negativo.");
 
     const lineas: LineaFactura[] = filas.map((f) => {
-      const base = { tipo: f.tipo, machine_id: f.machine_id, descripcion: f.descripcion.trim(), monto: montoFila(f) };
+      const base = {
+        tipo: f.tipo,
+        machine_id: f.machine_id,
+        descripcion: f.descripcion.trim(),
+        monto: montoFila(f),
+        ...(f.paso ? { paso: true, beneficiario: f.beneficiario.trim() } : {}),
+      };
       return f.tipo === "maquina"
         ? { ...base, horas_programa: f.horasProg, horas: aNumero(f.horas), tarifa: aNumero(f.tarifa) }
         : base;
@@ -195,6 +223,33 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
   }
 
   const cliente = clientes.find((c) => c.id === clientId);
+
+  const bloquePaso = (f: Fila, i: number) =>
+    f.tipo === "descuento" ? null : (
+      <div style={{ marginTop: 8 }}>
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input
+            type="checkbox"
+            checked={f.paso}
+            onChange={(e) => cambiar(i, { paso: e.target.checked })}
+            style={{ width: "auto" }}
+          />
+          Dinero de paso (se le entrega completo a otra persona, no es mi ganancia)
+        </label>
+        {f.paso && (
+          <div className="field" style={{ marginTop: 6 }}>
+            <label htmlFor={`f-b-${i}`}>Se le entrega a</label>
+            <input
+              id={`f-b-${i}`}
+              list="lista-terceros"
+              value={f.beneficiario}
+              onChange={(e) => cambiar(i, { beneficiario: e.target.value })}
+              placeholder="Por ejemplo: Navy, camión de transporte"
+            />
+          </div>
+        )}
+      </div>
+    );
 
   return (
     <div className="sheet-bg" onClick={onClose}>
@@ -307,6 +362,7 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
                 <div className="line">
                   Monto: <b>{fmtMonto(montoFila(f), moneda)}</b>
                 </div>
+                {bloquePaso(f, i)}
               </>
             ) : (
               <>
@@ -325,6 +381,7 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
                     </button>
                   </div>
                 </div>
+                {bloquePaso(f, i)}
               </>
             )}
           </div>
@@ -335,7 +392,10 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
             type="button"
             className="btn grow"
             onClick={() =>
-              setFilas((fs) => [...fs, { tipo: "otro", machine_id: null, descripcion: "", horasProg: null, horas: "", tarifa: "", monto: "" }])
+              setFilas((fs) => [
+                ...fs,
+                { tipo: "otro", machine_id: null, descripcion: "", horasProg: null, horas: "", tarifa: "", monto: "", paso: false, beneficiario: "" },
+              ])
             }
           >
             Agregar una línea (transporte, otro cargo)
@@ -347,9 +407,21 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
           )}
         </div>
 
+        <datalist id="lista-terceros">
+          {nombresTerceros.map((n) => (
+            <option key={n} value={n} />
+          ))}
+        </datalist>
+
         <div className="total-h" style={{ marginBottom: 10 }}>
           Total a pagar: {fmtMonto(total, moneda)}
         </div>
+        {totalPaso > 0 && (
+          <div className="hint" style={{ marginBottom: 10 }}>
+            De este total, <b>{fmtMonto(totalPaso, moneda)}</b> es dinero de paso (se entrega a otras personas) y{" "}
+            <b>{fmtMonto(redondear2(total - totalPaso), moneda)}</b> es tuyo. El cliente solo ve el total.
+          </div>
+        )}
 
         <div className="field">
           <label htmlFor="f-nota">Nota para el cliente (opcional)</label>

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { necesitaMiAccion, type FondoMov } from "@/lib/fondo";
 
-type Seccion = "maquinas" | "conduces" | "combustible" | "horometro" | "mantenimiento" | "acuerdos" | "trabajos" | "operadores" | "pagos" | "fondo" | "corte" | "facturas" | "metas";
+type Seccion = "maquinas" | "conduces" | "combustible" | "horometro" | "mantenimiento" | "acuerdos" | "trabajos" | "operadores" | "pagos" | "fondo" | "corte" | "facturas" | "terceros" | "metas";
 
 export default function Nav({ activa }: { activa: Seccion }) {
   const [correo, setCorreo] = useState("");
@@ -74,6 +74,7 @@ export default function Nav({ activa }: { activa: Seccion }) {
         {tab("/operadores", "operadores", "Operadores")}
         {tab("/corte", "corte", "Corte")}
         {tab("/facturas", "facturas", "Facturas")}
+        {tab("/terceros", "terceros", "Terceros")}
         {tab("/metas", "metas", "Metas")}
         {tab("/pagos", "pagos", "Pagos")}
         {tab("/fondo", "fondo", "Fondo", fondoEspera > 0 ? ` (${fondoEspera})` : "")}

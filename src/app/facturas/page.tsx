@@ -14,7 +14,7 @@ import type { CargaCorte, ConduceCorte } from "@/lib/corte";
 import { redondear2, type PreciosCorte } from "@/lib/combustible";
 import { aParte, aTrabajo } from "@/lib/trabajos";
 import { construirPdfFactura } from "@/lib/facturaPdf";
-import { aFactura, aPago, estadoCobro, numeroFactura, type EstadoCobro, type Factura, type PagoFactura } from "@/lib/facturas";
+import { aFactura, aPago, estadoCobro, numeroFactura, partesFactura, type EstadoCobro, type Factura, type PagoFactura } from "@/lib/facturas";
 
 const COLOR: Record<EstadoCobro, { bg: string; fg: string }> = {
   "Sin pagos": { bg: "#fee2e2", fg: "#b91c1c" },
@@ -250,6 +250,7 @@ export default function FacturasPage() {
               {sel.f.lineas.map((l, i) => (
                 <div key={i} style={{ marginBottom: 8 }}>
                   <b>{l.descripcion}</b>
+                  {l.paso && <div className="line" style={{ color: "#b45309" }}>De paso: se le entrega a {l.beneficiario}</div>}
                   <div className="line">
                     {l.tipo === "maquina" ? (
                       <>
@@ -265,6 +266,13 @@ export default function FacturasPage() {
                 </div>
               ))}
               <div className="total-h">Total: {fmtMonto(sel.f.total, sel.f.moneda)}</div>
+              {partesFactura(sel.f).paso > 0 && (
+                <div className="line">
+                  Tuyo <b>{fmtMonto(partesFactura(sel.f).tuyo, sel.f.moneda)}</b> · de paso{" "}
+                  <b>{fmtMonto(partesFactura(sel.f).paso, sel.f.moneda)}</b> (míralo en Terceros). Al anotar el cobro en el Fondo, pon solo lo
+                  tuyo.
+                </div>
+              )}
               {sel.f.nota && <div className="line">{sel.f.nota}</div>}
             </div>
 
