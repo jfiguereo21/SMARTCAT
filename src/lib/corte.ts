@@ -3,7 +3,7 @@
 // (galones × precio del galón del día 25; en dólares, pesos entre la tasa).
 
 import { acuerdoVigente, type Acuerdo, type Machine, type Moneda } from "./machines";
-import { corteDe } from "./conduces";
+import { corteDe, type Tramo } from "./conduces";
 import { descuentoCliente, redondear2, type PreciosCorte } from "./combustible";
 
 export type ConduceCorte = {
@@ -11,6 +11,7 @@ export type ConduceCorte = {
   fecha: string;
   horas_cobrables: number;
   estado: string;
+  tramos?: Tramo[]; // para calcular las horas nocturnas
   parte_id?: string | null; // si está en una piscina de un trabajo a precio cerrado, no se cobra por hora
 };
 export type CargaCorte = {

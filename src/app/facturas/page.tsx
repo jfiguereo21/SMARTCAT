@@ -48,7 +48,7 @@ export default function FacturasPage() {
       supabase.from("facturas").select("*, clients(nombre, rnc)").order("numero", { ascending: false }),
       supabase.from("facturas_pagos").select("*").order("fecha"),
       supabase.from("machines").select("*").order("nombre"),
-      supabase.from("conduces").select("machine_id, fecha, horas_cobrables, estado, parte_id").neq("estado", "Rechazado"),
+      supabase.from("conduces").select("machine_id, fecha, horas_cobrables, estado, parte_id, tramos").neq("estado", "Rechazado"),
       supabase.from("fuel_logs").select("machine_id, fecha, galones, origen, estado, monto, moneda"),
       supabase.from("acuerdos").select("*, machines(nombre), clients(nombre)"),
       supabase.from("corte_precios").select("*"),

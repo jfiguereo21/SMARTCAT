@@ -8,12 +8,17 @@ import { BotonVoucher } from "@/components/VoucherPago";
 import { useSociosFondo } from "@/lib/useSociosFondo";
 import { fmtMonto } from "@/lib/machines";
 import { fmtFecha } from "@/lib/conduces";
-import { aFactura, aPagoTercero, cuentasTerceros, claveTercero, numeroFactura, type Factura, type PagoTercero } from "@/lib/facturas";
+import { aFactura, aPagoTercero, cuentasTerceros, claveTercero, numeroFactura, type DebeMaquina, type Factura, type PagoTercero } from "@/lib/facturas";
+import { corteDe } from "@/lib/conduces";
+import { pagoDuenos, type CargaCorte, type ConduceCorte } from "@/lib/corte";
+import type { PreciosCorte } from "@/lib/combustible";
+import type { Machine } from "@/lib/machines";
 
 export default function TercerosPage() {
   const { socios, uid } = useSociosFondo();
   const [facturas, setFacturas] = useState<Factura[]>([]);
   const [pagos, setPagos] = useState<PagoTercero[]>([]);
+  const [debenMaquinas, setDebenMaquinas] = useState<DebeMaquina[]>([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState("");
   const [abierta, setAbierta] = useState<string | null>(null);
@@ -23,16 +28,56 @@ export default function TercerosPage() {
 
   const cargar = useCallback(async () => {
     const supabase = createClient();
-    const [fa, pt] = await Promise.all([
+    const [fa, pt, ma, co, fu, pr] = await Promise.all([
       supabase.from("facturas").select("*, clients(nombre, rnc)").eq("anulada", false),
       supabase.from("pagos_terceros").select("*").order("fecha"),
+      supabase.from("machines").select("*").eq("propiedad", "Subcontratada"),
+      supabase.from("conduces").select("machine_id, fecha, horas_cobrables, estado, parte_id"),
+      supabase.from("fuel_logs").select("machine_id, fecha, galones, origen, estado, monto, moneda"),
+      supabase.from("corte_precios").select("*"),
     ]);
-    const fallo = fa.error ?? pt.error;
+    const fallo = fa.error ?? pt.error ?? ma.error ?? co.error ?? fu.error ?? pr.error;
     if (fallo) setError(`No se pudieron cargar los datos: ${fallo.message}`);
     else {
       setError("");
       setFacturas((fa.data ?? []).map(aFactura));
       setPagos((pt.data ?? []).map(aPagoTercero));
+
+      // Dueños de máquinas subcontratadas: lo que se les debe sale solo de las horas aprobadas de cada corte.
+      const maquinas = ((ma.data ?? []) as Machine[]).map((m) => ({
+        ...m,
+        pago_dueno: m.pago_dueno == null ? null : Number(m.pago_dueno),
+      }));
+      const conduces: ConduceCorte[] = (co.data ?? []).map((x) => ({ ...x, horas_cobrables: Number(x.horas_cobrables) }));
+      const cargas: CargaCorte[] = (fu.data ?? []).map((x) => ({
+        ...x,
+        galones: Number(x.galones),
+        monto: x.monto == null ? null : Number(x.monto),
+      }));
+      const precios = ((pr.data ?? []) as PreciosCorte[]).map((x) => ({
+        corte: x.corte,
+        precio_diesel_dop: Number(x.precio_diesel_dop),
+        tasa_dolar: Number(x.tasa_dolar),
+      }));
+      const idsMaq = new Set(maquinas.map((m) => m.id));
+      const claves = [...new Set(conduces.filter((c) => idsMaq.has(c.machine_id)).map((c) => corteDe(c.fecha).clave))].sort();
+      const lista: DebeMaquina[] = [];
+      for (const clave of claves) {
+        const precio = precios.find((p) => p.corte === clave) ?? null;
+        for (const d of pagoDuenos(clave, maquinas, conduces, cargas, precio)) {
+          if (!d.dueno?.trim()) continue;
+          const partes = [`${d.horas} h × ${fmtMonto(d.pagoHora, "DOP")}`];
+          if (d.descuentaCombustible && d.descuento != null && d.descuento > 0) {
+            partes.push(`menos combustible ${fmtMonto(d.descuento, "DOP")}`);
+          }
+          lista.push({
+            nombre: d.dueno,
+            descripcion: `${d.maquina} · corte ${clave.split("-").reverse().join("/")} · ${partes.join(" ")}`,
+            monto: d.neto,
+          });
+        }
+      }
+      setDebenMaquinas(lista);
     }
     setCargando(false);
   }, []);
@@ -41,7 +86,7 @@ export default function TercerosPage() {
     cargar();
   }, [cargar]);
 
-  const cuentas = useMemo(() => cuentasTerceros(facturas, pagos), [facturas, pagos]);
+  const cuentas = useMemo(() => cuentasTerceros(facturas, pagos, debenMaquinas), [facturas, pagos, debenMaquinas]);
   const pendiente = cuentas.reduce((t, c) => t + Math.max(0, c.falta), 0);
   const nombres = cuentas.map((c) => c.nombre);
   const sel = abierta ? cuentas.find((c) => claveTercero(c.nombre) === abierta) ?? null : null;
@@ -120,16 +165,22 @@ export default function TercerosPage() {
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <h2>{sel.nombre}</h2>
             <div className="resumen">
-              <b>Lo que se le debe (de las proformas)</b>
-              {sel.lineas.length === 0 && <div className="line">Todavía no hay proformas con dinero de paso para esta persona.</div>}
+              <b>Lo que se le debe (proformas y horas de su máquina)</b>
+              {sel.lineas.length === 0 && <div className="line">Todavía no hay nada que se le deba a esta persona.</div>}
               {sel.lineas.map((l, i) => (
                 <div key={i} style={{ marginTop: 8 }}>
                   <div>{l.descripcion}</div>
                   <div className="line">
-                    {numeroFactura(l.factura.numero)} · {l.factura.clients?.nombre} · <b>{fmtMonto(l.monto, "DOP")}</b>
+                    {l.factura ? `${numeroFactura(l.factura.numero)} · ${l.factura.clients?.nombre ?? ""} · ` : ""}
+                    <b>{fmtMonto(l.monto, "DOP")}</b>
                   </div>
                 </div>
               ))}
+              {sel.sinPrecio && (
+                <div className="aviso" style={{ marginTop: 8 }}>
+                  Falta el precio del combustible del día 25 de algún corte, así que esa parte no está sumada todavía.
+                </div>
+              )}
               {sel.otraMoneda && (
                 <div className="aviso" style={{ marginTop: 8 }}>
                   Hay líneas de paso en dólares: no se suman aquí. Esta cuenta solo cuenta pesos.

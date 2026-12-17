@@ -143,6 +143,9 @@ export async function construirPdfFactura(f: Factura): Promise<Blob> {
       const partes = doc.splitTextToSize(l.descripcion, 84) as string[];
       const alto = Math.max(1, partes.length) * 4.8 + 2.2;
       if (y + alto > H - 30) nuevaPagina();
+      // nuevaPagina() dibuja el encabezado en negrita: se vuelve a la letra normal (si no, la primera fila sale en negrita).
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9.5);
       doc.setTextColor(0);
       doc.text(partes, M + (b.grupo ? 6 : 1), y);
       if (l.tipo === "maquina") {

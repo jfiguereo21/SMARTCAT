@@ -72,6 +72,24 @@ export function sumaTramos(tramos: Tramo[]): number {
   return redondear2(total / 60);
 }
 
+// Horas nocturnas de unos tramos: los minutos que caen entre `desde` y `hasta` (por defecto de 6:00 pm a 6:00 am).
+// Se suman los minutos y se convierte al final, para no acumular redondeos.
+export function horasNocturnas(tramos: Tramo[], desde = "18:00", hasta = "06:00"): number {
+  const d = minutos(desde);
+  const h = minutos(hasta);
+  if (d == null || h == null) return 0;
+  // La noche, como pedazos del día de 0:00 a 24:00.
+  const noche: [number, number][] = d >= h ? [[0, h], [d, 24 * 60]] : [[d, h]];
+  let total = 0;
+  for (const t of tramos) {
+    const a = minutos(t.entrada);
+    const b = minutos(t.salida);
+    if (a == null || b == null || b <= a) continue;
+    for (const [x, y] of noche) total += Math.max(0, Math.min(b, y) - Math.max(a, x));
+  }
+  return redondear2(total / 60);
+}
+
 // Lo que escribe el operador: acepta "8", "7.5", "7,5" o "7:30" (siete horas y media).
 export function aHoras(texto: string): number | null {
   const limpio = texto.trim();

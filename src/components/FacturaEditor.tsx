@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { aNumero, fmtMonto, fmtNum, hoyRD, type Acuerdo, type Machine, type Moneda } from "@/lib/machines";
-import { corteDe, fmtFecha, type Cliente } from "@/lib/conduces";
+import { corteDe, fmtFecha, horasNocturnas, type Cliente } from "@/lib/conduces";
 import type { PreciosCorte } from "@/lib/combustible";
 import { redondear2 } from "@/lib/combustible";
 import { armarCorte, type CargaCorte, type ConduceCorte } from "@/lib/corte";
@@ -194,6 +194,117 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
     datos.maquinas.forEach((m) => m.propiedad === "Subcontratada" && sumar(m.dueno));
     return [...mapa.values()].sort();
   }, [facturas, datos.maquinas]);
+  // --- Combustible conciliado por máquina ---
+  // El cliente y tú concilian los galones; aquí se escriben y el programa recalcula el descuento o el precio por hora.
+  const [galConc, setGalConc] = useState<Record<string, string>>({});
+  const [precioGalon, setPrecioGalon] = useState("");
+  useEffect(() => {
+    setPrecioGalon((p) => (p.trim() === "" && precio ? String(precio.precio_diesel_dop) : p));
+  }, [precio]);
+  const tasaUsada = aNumero(tasaRef) ?? precio?.tasa_dolar ?? null;
+  const maquinasConc = useMemo(() => {
+    const ids = [...new Set(filas.filter((f) => f.tipo === "maquina" && f.machine_id).map((f) => f.machine_id as string))];
+    return ids.map((id) => {
+      const nombre = datos.maquinas.find((m) => m.id === id)?.nombre ?? "Máquina";
+      const horas = redondear2(
+        filas.filter((f) => f.tipo === "maquina" && f.machine_id === id).reduce((t, f) => t + (aNumero(f.horas) ?? 0), 0)
+      );
+      const galProg = redondear2(
+        datos.cargas
+          .filter((c) => c.machine_id === id && c.origen === "Cliente" && c.estado === "Aprobado" && corteDe(c.fecha).clave === clave)
+          .reduce((t, c) => t + c.galones, 0)
+      );
+      return { id, nombre, horas, galProg };
+    });
+  }, [filas, datos.maquinas, datos.cargas, clave]);
+
+  function calcConc(id: string, horas: number) {
+    const g = aNumero(galConc[id] ?? "");
+    const pg = aNumero(precioGalon);
+    if (g == null || pg == null || (moneda === "USD" && !tasaUsada)) return null;
+    const costo = redondear2(moneda === "USD" ? (g * pg) / (tasaUsada as number) : g * pg);
+    return { g, costo, porHora: horas > 0 ? costo / horas : 0 };
+  }
+
+  function aplicarConc(id: string, horas: number) {
+    const c = calcConc(id, horas);
+    if (!c) return setError("Escribe los galones y el precio del galón (y la tasa del dólar si la factura es en dólares).");
+    setError("");
+    const nombre = datos.maquinas.find((m) => m.id === id)?.nombre ?? "";
+    const hayDescuento = filas.some((f) => f.tipo === "descuento" && f.machine_id === id);
+    if (hayDescuento) {
+      // Descuento en línea aparte: se cambian los galones y el monto.
+      setFilas((fs) =>
+        fs.map((f) =>
+          f.tipo === "descuento" && f.machine_id === id
+            ? { ...f, monto: String(c.costo), descripcion: `Combustible dado por el cliente (${c.g} gal) · ${nombre}` }
+            : f
+        )
+      );
+      return;
+    }
+    // Combustible restado del precio por hora: la tarifa base es la de ahora más lo que ya se le restaba.
+    const propia = filas.find((f) => f.tipo === "maquina" && f.machine_id === id);
+    const baseAnterior = propia ? (aNumero(propia.tarifa) ?? 0) + (propia.combustibleHora ?? 0) : 0;
+    const base = baseAnterior > 0 ? baseAnterior : (grupo?.lineas.find((l) => l.machineId === id)?.tarifa ?? 0);
+    if (base <= 0) return setError(`No sé la tarifa base de ${nombre}. Escríbela en las líneas de esa máquina.`);
+    const neto = Math.round((base - c.porHora) * 1e6) / 1e6;
+    const comb = Math.round(c.porHora * 1e6) / 1e6;
+    setFilas((fs) =>
+      fs.map((f) => (f.tipo === "maquina" && f.machine_id === id ? { ...f, tarifa: String(neto), combustibleHora: comb } : f))
+    );
+  }
+
+  // --- Recargo por horas nocturnas ---
+  const [nocDesde, setNocDesde] = useState("18:00");
+  const [nocHasta, setNocHasta] = useState("06:00");
+  const [nocTarifa, setNocTarifa] = useState("");
+  const [nocHoras, setNocHoras] = useState("");
+  const idsDelCliente = useMemo(() => new Set((grupo?.lineas ?? []).map((l) => l.machineId)), [grupo]);
+  const nocDelPrograma = useMemo(() => {
+    const ts = datos.conduces
+      .filter((c) => idsDelCliente.has(c.machine_id) && c.estado === "Aprobado" && corteDe(c.fecha).clave === clave)
+      .flatMap((c) => c.tramos ?? []);
+    return horasNocturnas(ts, nocDesde, nocHasta);
+  }, [datos.conduces, idsDelCliente, clave, nocDesde, nocHasta]);
+  const lineaNoc = filas.findIndex((f) => f.tipo === "maquina" && !f.machine_id && /nocturn/i.test(f.descripcion));
+  // La tarifa del recargo se sugiere con la de la última proforma de este cliente que lo tuvo.
+  useEffect(() => {
+    if (nocTarifa.trim() !== "") return;
+    if (lineaNoc >= 0) return setNocTarifa(filas[lineaNoc].tarifa);
+    const previa = facturas
+      .filter((fa) => !fa.anulada && fa.client_id === clientId && fa.moneda === moneda)
+      .sort((a, b) => (a.corte < b.corte ? 1 : -1))
+      .flatMap((fa) => fa.lineas)
+      .find((l) => l.tipo === "maquina" && !l.machine_id && /nocturn/i.test(l.descripcion) && l.tarifa != null);
+    if (previa?.tarifa != null) setNocTarifa(String(previa.tarifa));
+  }, [facturas, clientId, moneda, lineaNoc, filas, nocTarifa]);
+  const nocHorasNum = aNumero(nocHoras) ?? nocDelPrograma;
+
+  function ponerRecargoNocturno() {
+    const t = aNumero(nocTarifa);
+    if (t == null || t <= 0) return setError("Escribe el recargo por hora de las horas nocturnas.");
+    if (nocHorasNum <= 0) return setError("No hay horas nocturnas. Escríbelas si las concilió el cliente.");
+    setError("");
+    setFilas((fs) => {
+      const i = fs.findIndex((f) => f.tipo === "maquina" && !f.machine_id && /nocturn/i.test(f.descripcion));
+      const nueva: Fila = {
+        tipo: "maquina",
+        machine_id: null,
+        descripcion: "Recargo horas nocturnas",
+        horasProg: nocDelPrograma,
+        horas: String(nocHorasNum),
+        tarifa: String(t),
+        monto: "",
+        paso: false,
+        beneficiario: "",
+        grupo: fs.find((f) => f.grupo.trim() !== "")?.grupo ?? "",
+        combustibleHora: null,
+      };
+      return i >= 0 ? fs.map((f, j) => (j === i ? { ...f, horas: nueva.horas, tarifa: nueva.tarifa, horasProg: nocDelPrograma } : f)) : [...fs, nueva];
+    });
+  }
+
   const yaHay = nueva
     ? facturas.filter((f) => !f.anulada && f.client_id === clientId && f.corte === clave && f.moneda === moneda)
     : [];
@@ -491,6 +602,99 @@ export default function FacturaEditor({ factura, clientes, facturas, datos, onCl
             <option key={n} value={n} />
           ))}
         </datalist>
+
+        {maquinasConc.length > 0 && (
+          <div className="resumen">
+            <b>Combustible conciliado</b>
+            <div className="hint">
+              Escribe los galones que concilió el cliente por máquina y toca «Aplicar»: se recalcula el descuento (o el precio por
+              hora, si ya viene restado).
+            </div>
+            <div className="field" style={{ marginTop: 6 }}>
+              <label htmlFor="f-pg">Precio del galón (RD$)</label>
+              <input id="f-pg" inputMode="decimal" value={precioGalon} onChange={(e) => setPrecioGalon(e.target.value)} />
+              {!precio && <div className="hint">Falta el precio del día 25 de este corte: escríbelo aquí.</div>}
+            </div>
+            {maquinasConc.map((m) => {
+              const c = calcConc(m.id, m.horas);
+              return (
+                <div key={m.id} style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
+                  <div>
+                    <b>{m.nombre}</b> · {fmtNum(m.horas, 2)} h · en el programa {fmtNum(m.galProg, 1)} gal
+                  </div>
+                  <div className="grid2" style={{ marginTop: 6 }}>
+                    <div className="field">
+                      <label htmlFor={`f-gc-${m.id}`}>Galones conciliados</label>
+                      <input
+                        id={`f-gc-${m.id}`}
+                        inputMode="decimal"
+                        value={galConc[m.id] ?? ""}
+                        placeholder={String(m.galProg)}
+                        onChange={(e) => setGalConc((g) => ({ ...g, [m.id]: e.target.value }))}
+                      />
+                    </div>
+                    <div className="field" style={{ alignSelf: "end" }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          if ((galConc[m.id] ?? "").trim() === "") setGalConc((g) => ({ ...g, [m.id]: String(m.galProg) }));
+                          else aplicarConc(m.id, m.horas);
+                        }}
+                      >
+                        {(galConc[m.id] ?? "").trim() === "" ? "Usar los del programa" : "Aplicar"}
+                      </button>
+                    </div>
+                  </div>
+                  {c && (
+                    <div className="line">
+                      {fmtNum(c.g, 2)} gal = {fmtMonto(c.costo, moneda)} · {fmtMonto(c.porHora, moneda)} por hora
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {filas.length > 0 && (
+          <div className="resumen">
+            <b>Recargo por horas nocturnas</b>
+            <div className="hint">
+              Horas nocturnas según los conduces del corte: <b>{fmtNum(nocDelPrograma, 2)}</b> (de {nocDesde} a {nocHasta}). Confirma con
+              el cliente a partir de qué hora cuenta como noche.
+            </div>
+            <div className="grid2" style={{ marginTop: 6 }}>
+              <div className="field">
+                <label htmlFor="f-nd">La noche empieza</label>
+                <input id="f-nd" type="time" value={nocDesde} onChange={(e) => setNocDesde(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="f-nh">La noche termina</label>
+                <input id="f-nh" type="time" value={nocHasta} onChange={(e) => setNocHasta(e.target.value)} />
+              </div>
+            </div>
+            <div className="grid2">
+              <div className="field">
+                <label htmlFor="f-nhr">Horas nocturnas a cobrar</label>
+                <input id="f-nhr" inputMode="decimal" value={nocHoras} placeholder={String(nocDelPrograma)} onChange={(e) => setNocHoras(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="f-nt">Recargo por hora</label>
+                <input id="f-nt" inputMode="decimal" value={nocTarifa} onChange={(e) => setNocTarifa(e.target.value)} />
+              </div>
+            </div>
+            {aNumero(nocTarifa) != null && (
+              <div className="line">
+                {fmtNum(nocHorasNum, 2)} h × {fmtMonto(aNumero(nocTarifa) ?? 0, moneda)} ={" "}
+                <b>{fmtMonto(redondear2(nocHorasNum * (aNumero(nocTarifa) ?? 0)), moneda)}</b>
+              </div>
+            )}
+            <button type="button" className="btn" style={{ marginTop: 6 }} onClick={ponerRecargoNocturno}>
+              {lineaNoc >= 0 ? "Actualizar la línea del recargo" : "Poner la línea del recargo"}
+            </button>
+          </div>
+        )}
 
         <div className="resumen">
           <b>Impuestos</b>

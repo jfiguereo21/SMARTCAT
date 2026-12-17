@@ -202,19 +202,23 @@ export type CuentaTercero = {
   debes: number; // lo facturado como de paso para esta persona (en pesos)
   pagado: number;
   falta: number;
-  lineas: { factura: Factura; descripcion: string; monto: number }[];
+  lineas: { factura: Factura | null; descripcion: string; monto: number }[]; // factura null = cuenta de una máquina (horas × pago por hora)
   pagos: PagoTercero[];
   otraMoneda: boolean; // hay líneas de paso en dólares: no se suman aquí
+  sinPrecio: boolean; // falta el precio del combustible del día 25 en algún corte: la cuenta está incompleta
 };
 
+// Lo que se le debe al dueño de una máquina subcontratada por un corte (horas × pago por hora, menos combustible).
+export type DebeMaquina = { nombre: string; descripcion: string; monto: number | null };
+
 // Una cuenta por persona: lo que se le debe por las facturas (no anuladas) menos lo que ya se le pagó.
-export function cuentasTerceros(facturas: Factura[], pagos: PagoTercero[]): CuentaTercero[] {
+export function cuentasTerceros(facturas: Factura[], pagos: PagoTercero[], maquinas: DebeMaquina[] = []): CuentaTercero[] {
   const mapa = new Map<string, CuentaTercero>();
   const cuenta = (nombre: string) => {
     const k = claveTercero(nombre);
     let c = mapa.get(k);
     if (!c) {
-      c = { nombre: nombre.trim(), debes: 0, pagado: 0, falta: 0, lineas: [], pagos: [], otraMoneda: false };
+      c = { nombre: nombre.trim(), debes: 0, pagado: 0, falta: 0, lineas: [], pagos: [], otraMoneda: false, sinPrecio: false };
       mapa.set(k, c);
     }
     return c;
@@ -231,6 +235,18 @@ export function cuentasTerceros(facturas: Factura[], pagos: PagoTercero[]): Cuen
       c.debes += l.monto;
       c.lineas.push({ factura: f, descripcion: l.descripcion, monto: l.monto });
     }
+  }
+  // Dueños de máquinas: solo los que no salen ya como dinero de paso en una proforma (para no contar dos veces).
+  const conPaso = new Set(mapa.keys());
+  for (const m of maquinas) {
+    if (conPaso.has(claveTercero(m.nombre))) continue;
+    const c = cuenta(m.nombre);
+    if (m.monto == null) {
+      c.sinPrecio = true;
+      continue;
+    }
+    c.debes += m.monto;
+    c.lineas.push({ factura: null, descripcion: m.descripcion, monto: m.monto });
   }
   for (const p of pagos) {
     const c = cuenta(p.beneficiario);
