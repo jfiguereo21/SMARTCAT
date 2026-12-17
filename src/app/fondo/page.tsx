@@ -166,9 +166,14 @@ export default function FondoPage() {
     () => traspasos.filter((t) => estadoTraspaso(t) === "Por aprobar" && t.creado_por !== uid),
     [traspasos, uid]
   );
+  // Lo anterior a la fecha en que empieza la cuenta nueva ya se sacó: no se muestra (queda en «Archivados»).
+  const esDeCuentaVieja = useCallback(
+    (m: FondoMov) => config?.fecha_inicial != null && m.fecha < config.fecha_inicial,
+    [config]
+  );
   const cuentas = useMemo(
-    () => cuentaSocios(movs, socios.map((s) => s.user_id)),
-    [movs, socios]
+    () => cuentaSocios(movs.filter((m) => !esDeCuentaVieja(m)), socios.map((s) => s.user_id)),
+    [movs, socios, esDeCuentaVieja]
   );
   const esperan = useMemo(() => movs.filter((m) => necesitaMiAccion(m, uid)), [movs, uid]);
 
@@ -177,7 +182,11 @@ export default function FondoPage() {
   const filas = useMemo(() => {
     const lista: Fila[] = movs
       .filter((m) =>
-        filtro === "Archivados" ? m.cierre_id != null : m.cierre_id == null && (filtro === "todos" || estadoMov(m) === filtro)
+        filtro === "Archivados"
+          ? m.cierre_id != null || esDeCuentaVieja(m)
+          : m.cierre_id == null &&
+            (!esDeCuentaVieja(m) || estadoMov(m) === "Por aprobar" || estadoMov(m) === "Por pagar") &&
+            (filtro === "todos" || estadoMov(m) === filtro)
       )
       .map((m) => ({ clave: m.id, fecha: m.fecha, mov: m }));
     if (filtro === "todos" || filtro === "Pagado") {
@@ -191,7 +200,7 @@ export default function FondoPage() {
         lista.push({ clave: `t-${t.id}`, fecha: t.fecha, traspaso: t });
     }
     return lista.sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0)).slice(0, 150);
-  }, [movs, pagosOp, traspasos, filtro, iniciado, config]);
+  }, [movs, pagosOp, traspasos, filtro, iniciado, config, esDeCuentaVieja]);
 
   async function guardarInicio() {
     setMsg("");
@@ -398,6 +407,12 @@ export default function FondoPage() {
                 Pasar dinero entre fondos
               </button>
             </div>
+            {config?.fecha_inicial && (
+              <div className="hint" style={{ marginBottom: 10 }}>
+                La cuenta anterior ya se sacó. Esta cuenta empieza el <b>{fmtFecha(config.fecha_inicial)}</b>. Lo de antes está en «Archivados»
+                (en «Mostrar»).
+              </div>
+            )}
             <div className="totales">
               <div className="total">
                 <div className="total-n">Saldo inicial</div>
